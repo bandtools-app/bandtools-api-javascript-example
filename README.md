@@ -36,6 +36,7 @@ The client is organised by resource area:
 client.subscribers;
 client.account;
 client.newsletters;
+client.mediaLibrary;
 client.automaticNewsletters;
 client.webhooks;
 ```
@@ -75,6 +76,9 @@ const status = await client.subscribers.getImport(importJob.data.id);
 console.log(status, csvImportJob);
 ```
 
+Creating a subscriber can return `sending_paused` (422) or
+`confirmation_limit_reached` (429) when a confirmation email needs to be sent.
+
 ### Account Settings
 
 Read and update account, app, newsletter, theme, page design, and confirmation email settings.
@@ -84,6 +88,7 @@ const account = await client.account.get();
 console.log(account);
 console.log(account.data.features.subscriber_limit);
 console.log(account.data.social_links);
+console.log(account.data.sending_paused, account.data.sending_paused_since);
 
 await client.account.update({
   account: {
@@ -149,8 +154,10 @@ await client.newsletters.sendPreview(draft.data.id);
 
 Creation also accepts `scheduled_for` when the account has the scheduling
 feature. The time must be in the future, on a whole hour, and within 32 days.
-Newsletter attachment references in `message` must use the opaque id returned
-by `uploadAttachment`; native Action Text or Trix payloads are rejected.
+Newsletter attachment references in `message` use the opaque ID from
+`uploadAttachment` or a ready media item. Use neutral
+`<attachment id="att_…"></attachment>` references. The API stores and
+returns `<h1>` headings as `<h2>`.
 
 Newsletter drafts can be updated, duplicated, scheduled, sent, archived, pinned, and deleted.
 
@@ -169,7 +176,14 @@ await client.newsletters.schedule(newsletterId, "2026-06-01T10:00:00Z");
 await client.newsletters.cancelSchedule(newsletterId);
 
 await client.newsletters.send(newsletterId);
+```
 
+Sending submits a newsletter for assessment. Check `moderation_status` and
+`held_reason` on the newsletter. Preflight failures expose a code such as
+`sending_paused` or `plan_limit_reached`. Once the newsletter has been sent,
+you can change its archive placement.
+
+```js
 await client.newsletters.addToArchive(newsletterId);
 await client.newsletters.pin(newsletterId);
 await client.newsletters.unpin(newsletterId);
@@ -189,14 +203,16 @@ await client.newsletters.update(newsletterId, {
 });
 ```
 
-A previously sent newsletter can also be sent only to subscribers who joined after the original send.
+An approved, previously sent newsletter can also be sent to subscribers who
+joined after the original send.
 
 ```js
 const result = await client.newsletters.sendToNewSubscribers(newsletterId);
 console.log(result.data.new_subscribers_count);
 ```
 
-Collaborator and lock helpers are available for shared editing workflows:
+Collaborator and lock helpers are available for shared editing workflows.
+Invitations can return `sending_paused` (422) during a pause or suspension.
 
 ```js
 await client.newsletters.inviteCollaborator(newsletterId, "collaborator@example.com");
@@ -230,6 +246,64 @@ await client.account.uploadPicture("profile.png");
 await client.account.uploadPageBackgroundImage("subscribe", "background.jpg");
 ```
 
+### Media Library
+
+The media library is available on every plan. Media uploads and newsletter
+attachments share the plan’s storage allowance. Media files use the same
+allowlist and 20 MiB limit as newsletter attachments. Use `client.mediaLibrary.storage()`
+for the account’s usage and allowance.
+
+Upload a new file, or enrol an owned `att_…` attachment without sending the
+file again. In batch mode, a 202 response means completion is queued. Poll the
+media item by its `med_…` ID until its state is `ready` or `failed`. The upload
+and enrolment results include the HTTP status, the `Location` header, and the
+JSON body. If a 503 includes `Location`, wait for `Retry-After` and poll the
+item at that location before resubmitting the file. Repeating JSON enrolment
+with the same attachment ID reuses its reservation.
+
+A ready item’s `attachment_id` can be used in a newsletter’s
+`<attachment id="att_…"></attachment>` reference. The download helper returns
+the original’s storage URL. Fetch it separately without the BandTools bearer
+token. Private storage URLs expire after five minutes.
+
+Use the current `lock_version` when replacing tags. An empty tag array clears
+them. List filters match all selected tags. The response includes unknown tags
+in `meta.pagination.unknown_tags`. Removing an item retains the file and allows
+it to be restored. Permanent deletion requires an eligible removed item. Poll
+the returned `mpr_…` operation until it completes.
+
+```js
+const media = client.mediaLibrary;
+const upload = await media.upload("poster.jpg", { tags: ["tour"], mode: "batch" });
+console.log(upload.statusCode, upload.location);
+const itemId = upload.body.data.id;
+
+const enrolled = await media.enrol("att_123", { tags: ["press"] });
+const page = await media.list({ type: "image", tags: ["tour"], perPage: 10 });
+const tags = await media.listTags();
+```
+
+Once the item is ready, use its current lock version to update it.
+
+```js
+const item = await media.get(itemId);
+await media.updateTags(itemId, ["tour", "press"], item.data.lock_version);
+const url = await media.downloadUrl(itemId);
+const original = await fetch(url);
+
+await media.remove(itemId);
+await media.restore(itemId);
+```
+
+To permanently delete an eligible removed item, request a purge and poll its
+operation.
+
+```js
+await media.remove(itemId);
+const deletion = await media.purge(itemId);
+const operation = await media.getDeletion(deletion.body.data.id);
+```
+
 ### Automatic Newsletters
 
 Automatic newsletters can be created from feed URLs, paused, resumed, and validated.
@@ -255,6 +329,8 @@ await client.automaticNewsletters.resume(automaticId);
 ### Webhooks
 
 Use webhooks to receive BandTools events in your own application.
+`newsletter.sent` fires on approval for an initial send. Poll the newsletter
+for its moderation status.
 
 ```js
 const webhook = await client.webhooks.create({
@@ -273,6 +349,9 @@ await client.webhooks.delete(webhookId);
 
 ### Error Handling
 
+API errors expose the machine-readable `code` and any recovery headers.
+Use `location` and `retryAfter` for media operations that can be resumed.
+
 API errors raise `BandToolsApiError`; connection failures raise `BandToolsConnectionError`.
 
 ```js
@@ -282,7 +361,7 @@ try {
   await client.subscribers.get("sub_123");
 } catch (error) {
   if (error instanceof BandToolsApiError) {
-    console.error(error.statusCode, error.apiMessage);
+    console.error(error.statusCode, error.code, error.apiMessage);
   } else if (error instanceof BandToolsConnectionError) {
     console.error(`Could not reach BandTools: ${error.message}`);
   } else {

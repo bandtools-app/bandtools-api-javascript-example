@@ -12,12 +12,15 @@ export class BandToolsError extends Error {
  * Raised when the BandTools API returns a non-successful HTTP response.
  */
 export class BandToolsApiError extends BandToolsError {
-  constructor(statusCode, message, response = null) {
+  constructor(statusCode, message, response = null, { location = null, retryAfter = null } = {}) {
     super(`BandTools API error ${statusCode}: ${message}`);
     this.name = "BandToolsApiError";
     this.statusCode = statusCode;
     this.response = response;
     this.apiMessage = message;
+    this.code = response?.error?.code ?? null;
+    this.location = location;
+    this.retryAfter = retryAfter;
   }
 }
 

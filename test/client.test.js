@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { BandToolsApiError, BandToolsClient, BandToolsConnectionError } from "../src/index.js";
 
-function jsonResponse(body, { status = 200, statusText = "OK" } = {}) {
+function jsonResponse(body, { status = 200, statusText = "OK", headers = {} } = {}) {
   return new Response(JSON.stringify(body), {
     status,
     statusText,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 
@@ -26,6 +26,121 @@ function createFetch(response = jsonResponse({ data: { id: "acct_123" } })) {
   fetchImpl.calls = calls;
   return fetchImpl;
 }
+
+test("media list sends repeated tags and preserves pagination and file properties", async () => {
+  const body = {
+    data: [{ id: "med_1", width: 1280, height: 720, frame_rate: 29.97 }],
+    meta: { pagination: { unknown_tags: ["press & radio"] } },
+  };
+  const fetchImpl = createFetch(jsonResponse(body));
+  const { mediaLibrary } = new BandToolsClient("test-token", { fetchImpl });
+  const result = await mediaLibrary.list({
+    page: 2, perPage: 5, status: "removed", type: "video", sort: "size_desc",
+    tags: ["live", "press & radio"],
+  });
+
+  assert.deepEqual(result, body);
+  const url = new URL(fetchImpl.calls[0].url);
+  assert.equal(url.pathname, "/api/v1/media-library");
+  assert.deepEqual([...url.searchParams], [
+    ["page", "2"], ["per_page", "5"], ["status", "removed"], ["type", "video"],
+    ["sort", "size_desc"], ["tags[]", "live"], ["tags[]", "press & radio"],
+  ]);
+});
+
+test("media upload and enrolment expose completion status and send distinct tag encodings", async () => {
+  const location = "https://bandtools.app/api/v1/media-library/med_1";
+  const body = { data: { id: "med_1", state: "processing" } };
+  const fetchImpl = createFetch(jsonResponse(body, { status: 202, headers: { location } }));
+  const { mediaLibrary } = new BandToolsClient("test-token", { fetchImpl });
+  const dir = await mkdtemp(join(tmpdir(), "bandtools-media-"));
+  try {
+    const filePath = join(dir, "rehearsal.bin");
+    await writeFile(filePath, "audio");
+    assert.deepEqual(
+      await mediaLibrary.upload(filePath, {
+        contentType: "audio/mp4", tags: ["live", "press"], mode: "batch",
+      }),
+      { statusCode: 202, location, body },
+    );
+    const form = fetchImpl.calls[0].init.body;
+    assert.equal(form.get("file").name, "rehearsal.bin");
+    assert.equal(form.get("file").type, "audio/mp4");
+    assert.equal(await form.get("file").text(), "audio");
+    assert.deepEqual(form.getAll("tags[]"), ["live", "press"]);
+    assert.equal(form.get("mode"), "batch");
+
+    assert.deepEqual(
+      await mediaLibrary.enrol("att_1", { tags: ["press"], mode: "batch" }),
+      { statusCode: 202, location, body },
+    );
+    assert.deepEqual(JSON.parse(fetchImpl.calls[1].init.body), {
+      attachment_id: "att_1", tags: ["press"], mode: "batch",
+    });
+    for (const { url, init } of fetchImpl.calls) {
+      assert.equal(url, "https://bandtools.app/api/v1/media-library");
+      assert.equal(init.method, "POST");
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("media item and deletion methods use the documented routes and bodies", async () => {
+  const location = "https://bandtools.app/api/v1/media-library/deletions/mpr_1";
+  const body = { data: { id: "mpr_1", state: "queued" } };
+  const fetchImpl = createFetch(jsonResponse(body, { status: 202, headers: { location } }));
+  const { mediaLibrary } = new BandToolsClient("test-token", { fetchImpl });
+  await mediaLibrary.get("med_1");
+  await mediaLibrary.updateTags("med_1", [], 0);
+  await mediaLibrary.restore("med_1");
+  assert.deepEqual(await mediaLibrary.purge("med_1"), { statusCode: 202, location, body });
+  await mediaLibrary.getDeletion("mpr_1");
+  await mediaLibrary.listTags();
+  await mediaLibrary.storage();
+  assert.deepEqual(fetchImpl.calls.map(({ url, init }) => [new URL(url).pathname, init.method]), [
+    ["/api/v1/media-library/med_1", "GET"],
+    ["/api/v1/media-library/med_1", "PATCH"],
+    ["/api/v1/media-library/med_1/restore", "POST"],
+    ["/api/v1/media-library/med_1/purge", "POST"],
+    ["/api/v1/media-library/deletions/mpr_1", "GET"],
+    ["/api/v1/media-library/tags", "GET"],
+    ["/api/v1/media-library/storage", "GET"],
+  ]);
+  assert.deepEqual(JSON.parse(fetchImpl.calls[1].init.body), { tags: [], lock_version: 0 });
+
+  const removeFetch = createFetch(new Response(null, { status: 204 }));
+  const removeClient = new BandToolsClient("test-token", { fetchImpl: removeFetch });
+  assert.equal(await removeClient.mediaLibrary.remove("med_1"), undefined);
+  assert.equal(removeFetch.calls[0].init.method, "DELETE");
+  assert.equal(new URL(removeFetch.calls[0].url).pathname, "/api/v1/media-library/med_1");
+});
+
+test("media download returns the storage URL without following the redirect", async () => {
+  const location = "https://storage.example.test/signed";
+  const fetchImpl = createFetch(Response.redirect(location));
+  const { mediaLibrary } = new BandToolsClient("test-token", { fetchImpl });
+
+  assert.equal(await mediaLibrary.downloadUrl("med_1"), location);
+  assert.equal(fetchImpl.calls.length, 1);
+  assert.equal(fetchImpl.calls[0].url, "https://bandtools.app/api/v1/media-library/med_1/download");
+  assert.equal(fetchImpl.calls[0].init.redirect, "manual");
+  assert.equal(fetchImpl.calls[0].init.headers.Authorization, "Bearer test-token");
+});
+
+test("API errors preserve the code and media recovery headers", async () => {
+  const location = "https://bandtools.app/api/v1/media-library/med_1";
+  const body = { error: { code: "storage_unavailable", message: "Retry later" } };
+  const fetchImpl = createFetch(jsonResponse(body, {
+    status: 503, headers: { location, "retry-after": "5" },
+  }));
+  const { mediaLibrary } = new BandToolsClient("test-token", { fetchImpl });
+
+  await assert.rejects(mediaLibrary.enrol("att_1"), {
+    name: "BandToolsApiError", statusCode: 503, code: "storage_unavailable",
+    location, retryAfter: "5", response: body,
+  });
+});
 
 test("client can be created from environment with custom API URL", async () => {
   const originalToken = process.env.BANDTOOLS_API_TOKEN;

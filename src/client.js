@@ -1,5 +1,6 @@
 import { AccountResource } from "./resources/account.js";
 import { AutomaticNewslettersResource } from "./resources/automaticNewsletters.js";
+import { MediaLibraryResource } from "./resources/mediaLibrary.js";
 import { NewslettersResource } from "./resources/newsletters.js";
 import { SubscribersResource } from "./resources/subscribers.js";
 import { WebhooksResource } from "./resources/webhooks.js";
@@ -24,6 +25,7 @@ export class BandToolsClient {
     this.subscribers = new SubscribersResource(this.transport);
     this.account = new AccountResource(this.transport);
     this.newsletters = new NewslettersResource(this.transport);
+    this.mediaLibrary = new MediaLibraryResource(this.transport);
     this.automaticNewsletters = new AutomaticNewslettersResource(this.transport);
     this.webhooks = new WebhooksResource(this.transport);
   }

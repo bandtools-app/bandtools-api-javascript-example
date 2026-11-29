@@ -44,26 +44,44 @@ export class Transport {
   }
 
   async requestJson(method, path, options = {}) {
+    return this.#jsonBody(await this.#request(method, path, options));
+  }
+
+  async requestJsonWithMetadata(method, path, options = {}) {
     const response = await this.#request(method, path, options);
-    if (response === null || response instanceof ArrayBuffer) {
-      throw new BandToolsApiError(0, "Expected a JSON object response");
-    }
-    return response;
+    return {
+      statusCode: response.status,
+      location: response.headers.get("location"),
+      body: await this.#jsonBody(response),
+    };
   }
 
   async requestBytes(method, path, options = {}) {
-    const response = await this.#request(method, path, { ...options, expectBytes: true });
-    if (!(response instanceof ArrayBuffer)) {
+    const response = await this.#request(method, path, options);
+    if (response.status === 204) {
       throw new BandToolsApiError(0, "Expected a binary response");
     }
-    return new Uint8Array(response);
+    return new Uint8Array(await response.arrayBuffer());
   }
 
   async requestNone(method, path, options = {}) {
-    await this.#request(method, path, options);
+    const response = await this.#request(method, path, options);
+    await response.arrayBuffer();
   }
 
-  async #request(method, path, { query, jsonBody, fileUpload, expectBytes = false } = {}) {
+  async requestRedirect(path) {
+    const response = await this.#request("GET", path, { expectRedirect: true });
+    const location = response.headers.get("location");
+    await response.body?.cancel();
+    if (response.status !== 302 || !location) {
+      throw new BandToolsApiError(response.status, "Expected a 302 redirect with a Location header");
+    }
+    return location;
+  }
+
+  async #request(
+    method, path, { query, jsonBody, fileUpload, expectRedirect = false, upload = false } = {},
+  ) {
     const url = this.#url(path, query);
     const headers = {
       Accept: "application/json",
@@ -73,8 +91,11 @@ export class Transport {
     const init = {
       method,
       headers,
-      signal: AbortSignal.timeout(fileUpload === undefined ? this.timeout : this.uploadTimeout),
+      signal: AbortSignal.timeout(upload || fileUpload !== undefined ? this.uploadTimeout : this.timeout),
     };
+    if (expectRedirect) {
+      init.redirect = "manual";
+    }
 
     if (jsonBody !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -90,33 +111,35 @@ export class Transport {
       throw new BandToolsConnectionError(error.message, error);
     }
 
-    if (!response.ok) {
+    if (!response.ok && !(expectRedirect && response.status === 302)) {
       await this.#raiseApiError(response);
     }
+    return response;
+  }
 
-    if (response.status === 204) {
-      return null;
-    }
-
-    if (expectBytes) {
-      return response.arrayBuffer();
+  async #jsonBody(response) {
+    const text = await response.text();
+    if (response.status === 204 || !text) {
+      throw new BandToolsApiError(0, "Expected a JSON object response");
     }
 
     const contentType = response.headers.get("content-type") ?? "";
-    if (!contentType.includes("application/json")) {
-      const text = await response.text();
-      return text ? { data: text } : null;
+    const body = contentType.includes("application/json") ? JSON.parse(text) : { data: text };
+    if (body === null) {
+      throw new BandToolsApiError(0, "Expected a JSON object response");
     }
-
-    const text = await response.text();
-    return text ? JSON.parse(text) : null;
+    return body;
   }
 
   #url(path, query) {
     const url = new URL(`${this.baseUrl}${path}`);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
-        if (value !== undefined && value !== null) {
+        if (Array.isArray(value)) {
+          for (const entry of value) {
+            url.searchParams.append(key, entry);
+          }
+        } else if (value !== undefined && value !== null) {
           url.searchParams.set(key, String(value));
         }
       }
@@ -124,7 +147,7 @@ export class Transport {
     return url.toString();
   }
 
-  async #formData({ fieldName = "file", filePath, contentType }) {
+  async #formData({ fieldName = "file", filePath, contentType, fields = {} }) {
     const filename = basename(filePath);
     const bytes = await readFile(filePath);
     const blob = new Blob([bytes], {
@@ -132,6 +155,11 @@ export class Transport {
     });
     const form = new FormData();
     form.append(fieldName, blob, filename);
+    for (const [key, values] of Object.entries(fields)) {
+      for (const value of values) {
+        form.append(key, value);
+      }
+    }
     return form;
   }
 
@@ -156,7 +184,10 @@ export class Transport {
       }
     }
 
-    throw new BandToolsApiError(response.status, message, parsed);
+    throw new BandToolsApiError(response.status, message, parsed, {
+      location: response.headers.get("location"),
+      retryAfter: response.headers.get("retry-after"),
+    });
   }
 }
 
