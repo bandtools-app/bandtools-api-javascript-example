@@ -457,6 +457,176 @@ test("newsletter operations use schema paths and bodies", async () => {
   });
 });
 
+function callSummary(fetchImpl) {
+  return fetchImpl.calls.map(({ url, init }) => {
+    const parsed = new URL(url);
+    return [init.method, `${parsed.pathname}${parsed.search}`];
+  });
+}
+
+test("subscriber search, deliveries, and activity use documented query params", async () => {
+  const fetchImpl = createFetch(jsonResponse({ data: [], meta: { counts: { Subscribed: 1 } } }));
+  const { subscribers } = new BandToolsClient("test-token", { fetchImpl });
+
+  await subscribers.list({ perPage: 10, q: "fan@" });
+  await subscribers.listDeliveries("sub_1", { page: 2, perPage: 5, sort: "sent_asc" });
+  await subscribers.listActivity({ page: 3, action: "Unsubscribed" });
+
+  assert.deepEqual(callSummary(fetchImpl), [
+    ["GET", "/api/v1/subscribers?per_page=10&q=fan%40"],
+    ["GET", "/api/v1/subscribers/sub_1/deliveries?page=2&per_page=5&sort=sent_asc"],
+    ["GET", "/api/v1/subscribers/activity?page=3&action=Unsubscribed"],
+  ]);
+});
+
+test("subscriber export returns parsed JSON or CSV text", async () => {
+  const rows = [{ email_address: "fan@example.com", subscribe_date: "2026-12-01T10:00:00Z" }];
+  const jsonFetch = createFetch(jsonResponse(rows));
+  const jsonClient = new BandToolsClient("test-token", { fetchImpl: jsonFetch });
+  assert.deepEqual(await jsonClient.subscribers.export(), rows);
+  assert.deepEqual(callSummary(jsonFetch), [["GET", "/api/v1/subscribers/export?format=json"]]);
+
+  const csv = "email_address,subscribe_date\nfan@example.com,2026-12-01\n";
+  const csvFetch = createFetch(new Response(csv, { headers: { "content-type": "text/csv" } }));
+  const csvClient = new BandToolsClient("test-token", { fetchImpl: csvFetch });
+  assert.equal(await csvClient.subscribers.export({ format: "csv" }), csv);
+  assert.deepEqual(callSummary(csvFetch), [["GET", "/api/v1/subscribers/export?format=csv"]]);
+});
+
+test("subscriber export rate limits raise BandToolsApiError with Retry-After", async () => {
+  const fetchImpl = createFetch(jsonResponse(
+    { error: { code: "rate_limited", message: "Too many exports" } },
+    { status: 429, headers: { "retry-after": "3600" } },
+  ));
+  const { subscribers } = new BandToolsClient("test-token", { fetchImpl });
+
+  await assert.rejects(() => subscribers.export(), (error) => {
+    assert.equal(error instanceof BandToolsApiError, true);
+    assert.equal(error.statusCode, 429);
+    assert.equal(error.retryAfter, "3600");
+    return true;
+  });
+});
+
+test("account usage, sharing, SendTo, and previews use documented routes and bodies", async () => {
+  const fetchImpl = createFetch(jsonResponse({ data: { html: "<p>Preview</p>" } }));
+  const { account } = new BandToolsClient("test-token", { fetchImpl });
+
+  await account.getUsage();
+  await account.getShare();
+  await account.getSendToSettings();
+  await account.updateSendToSettings({ send_to_settings: { send_to_public: true } });
+  await account.regenerateSendToAddress();
+  assert.deepEqual(
+    await account.previewPageDesign("archive", { archive_page: { content: "<p>Hi</p>" } }),
+    { data: { html: "<p>Preview</p>" } },
+  );
+  await account.previewConfirmationEmail({ confirmation_email: { subject: "Confirm" } });
+
+  assert.deepEqual(callSummary(fetchImpl), [
+    ["GET", "/api/v1/account/usage"],
+    ["GET", "/api/v1/account/share"],
+    ["GET", "/api/v1/account/send-to-settings"],
+    ["PATCH", "/api/v1/account/send-to-settings"],
+    ["POST", "/api/v1/account/send-to-settings/regenerate"],
+    ["POST", "/api/v1/account/archive-page/preview"],
+    ["POST", "/api/v1/account/confirmation-email/preview"],
+  ]);
+  assert.deepEqual(JSON.parse(fetchImpl.calls[3].init.body), {
+    send_to_settings: { send_to_public: true },
+  });
+  assert.deepEqual(JSON.parse(fetchImpl.calls[5].init.body), {
+    archive_page: { content: "<p>Hi</p>" },
+  });
+  assert.deepEqual(JSON.parse(fetchImpl.calls[6].init.body), {
+    confirmation_email: { subject: "Confirm" },
+  });
+  assert.throws(() => account.previewPageDesign("landing", {}), TypeError);
+});
+
+test("newsletter listing filters, review actions, deliveries, and previews", async () => {
+  const fetchImpl = createFetch(jsonResponse({ data: { removed: 2 } }));
+  const { newsletters } = new BandToolsClient("test-token", { fetchImpl });
+
+  await newsletters.list({ status: "sent", perPage: 1, archived: true });
+  await newsletters.list({ status: "held", openReview: true });
+  await newsletters.list({ status: "draft", sort: "updated_desc" });
+  assert.deepEqual(await newsletters.deleteAllDrafts(), { data: { removed: 2 } });
+  await newsletters.renderPreview({ subject: "Hello", message: "<p>Hi {{name}}</p>" });
+  await newsletters.appeal("nws_1");
+  await newsletters.withdraw("nws_1");
+  await newsletters.listDeliveries("nws_1", { page: 2, filter: "permanent_fail", q: "example" });
+  await newsletters.resendCollaboratorInvitation("nws_1", 7);
+
+  assert.deepEqual(callSummary(fetchImpl), [
+    ["GET", "/api/v1/newsletters?per_page=1&status=sent&archived=true"],
+    ["GET", "/api/v1/newsletters?status=held&open_review=true"],
+    ["GET", "/api/v1/newsletters?status=draft&sort=updated_desc"],
+    ["DELETE", "/api/v1/newsletters?status=draft&confirm=true"],
+    ["POST", "/api/v1/newsletters/rendered-preview"],
+    ["POST", "/api/v1/newsletters/nws_1/appeal"],
+    ["POST", "/api/v1/newsletters/nws_1/withdraw"],
+    ["GET", "/api/v1/newsletters/nws_1/deliveries?page=2&filter=permanent_fail&q=example"],
+    ["POST", "/api/v1/newsletters/nws_1/collaborators/7/resend"],
+  ]);
+  assert.deepEqual(JSON.parse(fetchImpl.calls[4].init.body), {
+    subject: "Hello", message: "<p>Hi {{name}}</p>",
+  });
+});
+
+test("newsletter appeal conflicts raise BandToolsApiError", async () => {
+  const fetchImpl = createFetch(jsonResponse(
+    { error: { code: "conflict", message: "The appeal window has closed" } },
+    { status: 409 },
+  ));
+  const { newsletters } = new BandToolsClient("test-token", { fetchImpl });
+
+  await assert.rejects(() => newsletters.appeal("nws_1"), (error) => {
+    assert.equal(error.statusCode, 409);
+    assert.equal(error.apiMessage, "The appeal window has closed");
+    return true;
+  });
+});
+
+test("media untagged filter and duplicate lookup encode documented fields", async () => {
+  const body = { data: { matches: [{ id: "med_1", filename: "a.png", removed: false }, null] } };
+  const fetchImpl = createFetch(jsonResponse(body));
+  const { mediaLibrary } = new BandToolsClient("test-token", { fetchImpl });
+
+  await mediaLibrary.list({ untagged: true });
+  assert.deepEqual(await mediaLibrary.findDuplicates([
+    { checksum: "rL0Y20zC+Fzt72VPzMSk2A==", byteSize: 3, contentType: "image/png" },
+    { checksum: "CY9rzUYh03PK3k6DJie09g==", byteSize: 4, contentType: "audio/mpeg" },
+  ]), body);
+
+  assert.deepEqual(callSummary(fetchImpl), [
+    ["GET", "/api/v1/media-library?untagged=1"],
+    ["POST", "/api/v1/media-library/duplicates"],
+  ]);
+  assert.deepEqual(JSON.parse(fetchImpl.calls[1].init.body), {
+    files: [
+      { checksum: "rL0Y20zC+Fzt72VPzMSk2A==", byte_size: 3, content_type: "image/png" },
+      { checksum: "CY9rzUYh03PK3k6DJie09g==", byte_size: 4, content_type: "audio/mpeg" },
+    ],
+  });
+});
+
+test("media thumbnails return bytes and previews return the storage URL", async () => {
+  const thumbFetch = createFetch(new Response(new Uint8Array([82, 73, 70, 70]), {
+    headers: { "content-type": "image/webp" },
+  }));
+  const thumbClient = new BandToolsClient("test-token", { fetchImpl: thumbFetch });
+  assert.deepEqual(await thumbClient.mediaLibrary.thumbnail("med_1"), new Uint8Array([82, 73, 70, 70]));
+  assert.deepEqual(callSummary(thumbFetch), [["GET", "/api/v1/media-library/med_1/thumbnail"]]);
+
+  const location = "https://storage.example.test/preview";
+  const previewFetch = createFetch(Response.redirect(location));
+  const previewClient = new BandToolsClient("test-token", { fetchImpl: previewFetch });
+  assert.equal(await previewClient.mediaLibrary.previewUrl("med_1"), location);
+  assert.equal(previewFetch.calls[0].url, "https://bandtools.app/api/v1/media-library/med_1/preview");
+  assert.equal(previewFetch.calls[0].init.redirect, "manual");
+});
+
 test("API error responses raise BandToolsApiError", async () => {
   const fetchImpl = createFetch(
     jsonResponse(

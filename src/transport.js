@@ -64,6 +64,11 @@ export class Transport {
     return new Uint8Array(await response.arrayBuffer());
   }
 
+  async requestText(method, path, options = {}) {
+    const response = await this.#request(method, path, options);
+    return response.text();
+  }
+
   async requestNone(method, path, options = {}) {
     const response = await this.#request(method, path, options);
     await response.arrayBuffer();

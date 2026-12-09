@@ -12,9 +12,26 @@ export class MediaLibraryResource {
     this.transport = transport;
   }
 
-  list({ page, perPage, status, type, sort, tags } = {}) {
+  list({ page, perPage, status, type, sort, tags, untagged } = {}) {
     return this.transport.requestJson("GET", PATH, {
-      query: { page, per_page: perPage, status, type, sort, "tags[]": tags },
+      query: {
+        page, per_page: perPage, status, type, sort,
+        untagged: untagged ? "1" : undefined, "tags[]": tags,
+      },
+    });
+  }
+
+  /**
+   * Look up existing items by Base64 MD5 checksum, byte size, and content type.
+   * Accepts 1–40 files of { checksum, byteSize, contentType }.
+   */
+  findDuplicates(files) {
+    return this.transport.requestJson("POST", `${PATH}/duplicates`, {
+      jsonBody: {
+        files: files.map(({ checksum, byteSize, contentType }) => ({
+          checksum, byte_size: byteSize, content_type: contentType,
+        })),
+      },
     });
   }
 
@@ -55,6 +72,14 @@ export class MediaLibraryResource {
 
   downloadUrl(id) {
     return this.transport.requestRedirect(`${itemPath(id)}/download`);
+  }
+
+  thumbnail(id) {
+    return this.transport.requestBytes("GET", `${itemPath(id)}/thumbnail`);
+  }
+
+  previewUrl(id) {
+    return this.transport.requestRedirect(`${itemPath(id)}/preview`);
   }
 
   restore(id) {

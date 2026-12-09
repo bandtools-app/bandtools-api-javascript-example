@@ -79,6 +79,25 @@ console.log(status, csvImportJob);
 Creating a subscriber can return `sending_paused` (422) or
 `confirmation_limit_reached` (429) when a confirmation email needs to be sent.
 
+Search by email address with `q`, list the newsletters a subscriber has
+received, and review subscriber activity. Activity responses include totals for
+each action in `meta.counts`.
+
+```js
+const matches = await client.subscribers.list({ q: "example.com" });
+const received = await client.subscribers.listDeliveries(subscriberId, { sort: "sent_asc" });
+const activity = await client.subscribers.listActivity({ action: "Unsubscribed" });
+console.log(matches, received, activity.meta.counts);
+```
+
+Export confirmed subscribers as JSON (an array of objects) or CSV (a string).
+Exports are limited to three per account per hour.
+
+```js
+const exported = await client.subscribers.export();
+const csv = await client.subscribers.export({ format: "csv" });
+```
+
 ### Account Settings
 
 Read and update account, app, newsletter, theme, page design, and confirmation email settings.
@@ -139,6 +158,44 @@ await client.account.updatePageDesign("subscribe", {
 });
 ```
 
+Preview unsaved page designs and confirmation emails before saving them. Each
+preview takes the same body as the corresponding update and returns the
+rendered HTML in `data.html`.
+
+```js
+const pagePreview = await client.account.previewPageDesign("subscribe", {
+  subscribe_page: { content: "<p>Join us.</p>" },
+});
+const emailPreview = await client.account.previewConfirmationEmail({
+  confirmation_email: { subject: "Please confirm" },
+});
+console.log(pagePreview.data.html, emailPreview.data.html);
+```
+
+Check plan usage, and get the subscribe link and embeddable form.
+
+```js
+const usage = await client.account.getUsage();
+console.log(usage.data.newsletters_this_month, usage.data.newsletter_limit);
+
+const share = await client.account.getShare();
+console.log(share.data.subscribe_url, share.data.embed_code);
+```
+
+SendTo settings require the `newsletter_from_email` feature and a read/write
+token, because the private address can submit newsletters. Regenerating the
+address stops mail to the previous one from creating newsletters.
+
+```js
+const sendTo = await client.account.getSendToSettings();
+console.log(sendTo.data.address);
+
+await client.account.updateSendToSettings({
+  send_to_settings: { send_to_public: true, send_to_reply_to_enabled: false },
+});
+await client.account.regenerateSendToAddress();
+```
+
 ### Newsletters
 
 Request bodies are objects that mirror the BandTools API reference.
@@ -150,6 +207,38 @@ const draft = await client.newsletters.create({
 });
 
 await client.newsletters.sendPreview(draft.data.id);
+```
+
+List newsletters by `status` (`draft`, `sent`, `scheduled`, or `held`). Add
+`archived: true` for newsletters shown in the public archive, or
+`openReview: true` for held newsletters whose review is still open. Sort drafts
+by when they were last saved with `updated_desc` or `updated_asc`.
+
+```js
+const recentDrafts = await client.newsletters.list({ status: "draft", sort: "updated_desc" });
+const archived = await client.newsletters.list({ status: "sent", archived: true, perPage: 1 });
+console.log(archived.meta.pagination.total);
+const inReview = await client.newsletters.list({ status: "held", openReview: true });
+console.log(recentDrafts, inReview);
+```
+
+Render unsaved content with merge tags filled in, without saving or emailing
+it. The response contains `data.subject` and `data.html`.
+
+```js
+const rendered = await client.newsletters.renderPreview({
+  subject: "Spring tour dates",
+  message: "<p>Tickets are on sale now.</p>",
+});
+console.log(rendered.data.html);
+```
+
+Delete every unscheduled draft at once. The response gives the number removed
+in `data.removed`. This is limited to three requests per credential per hour.
+
+```js
+const removal = await client.newsletters.deleteAllDrafts();
+console.log(removal.data.removed);
 ```
 
 Creation also accepts `scheduled_for` when the account has the scheduling
@@ -183,6 +272,27 @@ Sending submits a newsletter for assessment. Check `moderation_status` and
 `sending_paused` or `plan_limit_reached`. Once the newsletter has been sent,
 you can change its archive placement.
 
+Appeal a rejected newsletter, or withdraw one awaiting review back to drafts.
+Both return the updated newsletter, or raise a 409 `conflict` when the action
+is not available.
+
+```js
+await client.newsletters.appeal(newsletterId);
+await client.newsletters.withdraw(newsletterId);
+```
+
+List the recipients of a sent newsletter. Filter by delivery status with
+`filter` and search by email address with `q`. `meta.counts` gives the number
+of deliveries with each status before filtering.
+
+```js
+const recipients = await client.newsletters.listDeliveries(newsletterId, {
+  filter: "permanent_fail",
+  q: "example.com",
+});
+console.log(recipients.meta.counts);
+```
+
 ```js
 await client.newsletters.addToArchive(newsletterId);
 await client.newsletters.pin(newsletterId);
@@ -215,7 +325,11 @@ Collaborator and lock helpers are available for shared editing workflows.
 Invitations can return `sending_paused` (422) during a pause or suspension.
 
 ```js
-await client.newsletters.inviteCollaborator(newsletterId, "collaborator@example.com");
+const invitation = await client.newsletters.inviteCollaborator(
+  newsletterId,
+  "collaborator@example.com",
+);
+await client.newsletters.resendCollaboratorInvitation(newsletterId, invitation.data.id);
 const collaborators = await client.newsletters.listCollaborators(newsletterId);
 
 const lock = await client.newsletters.acquireLock(newsletterId);
@@ -262,8 +376,8 @@ item at that location before resubmitting the file. Repeating JSON enrolment
 with the same attachment ID reuses its reservation.
 
 A ready item’s `attachment_id` can be used in a newsletter’s
-`<attachment id="att_…"></attachment>` reference. The download helper returns
-the original’s storage URL. Fetch it separately without the BandTools bearer
+`<attachment id="att_…"></attachment>` reference. The download and preview
+helpers return the original’s storage URL. Fetch it separately without the BandTools bearer
 token. Private storage URLs expire after five minutes.
 
 Use the current `lock_version` when replacing tags. An empty tag array clears
@@ -280,7 +394,26 @@ const itemId = upload.body.data.id;
 
 const enrolled = await media.enrol("att_123", { tags: ["press"] });
 const page = await media.list({ type: "image", tags: ["tour"], perPage: 10 });
+const untagged = await media.list({ untagged: true });
 const tags = await media.listTags();
+```
+
+Before uploading, check whether files are already in the library. Send 1–40
+files with a Base64 MD5 checksum, byte size, and content type. `data.matches`
+has one entry per file, in order, which is null when there is no match. Read
+tokens can use this lookup.
+
+```js
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+const bytes = await readFile("poster.jpg");
+const duplicates = await media.findDuplicates([{
+  checksum: createHash("md5").update(bytes).digest("base64"),
+  byteSize: bytes.length,
+  contentType: "image/jpeg",
+}]);
+console.log(duplicates.data.matches[0]);
 ```
 
 Once the item is ready, use its current lock version to update it.
@@ -290,6 +423,11 @@ const item = await media.get(itemId);
 await media.updateTags(itemId, ["tour", "press"], item.data.lock_version);
 const url = await media.downloadUrl(itemId);
 const original = await fetch(url);
+
+// A WebP thumbnail (or video poster) as bytes, when `thumbnail_url` is set.
+const thumbnail = await media.thumbnail(itemId);
+// The storage URL for viewing the original inline, when `preview_url` is set.
+const previewUrl = await media.previewUrl(itemId);
 
 await media.remove(itemId);
 await media.restore(itemId);

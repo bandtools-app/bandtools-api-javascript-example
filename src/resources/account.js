@@ -30,6 +30,26 @@ export class AccountResource {
     return this.transport.requestNone("DELETE", "/account/picture");
   }
 
+  getUsage() {
+    return this.transport.requestJson("GET", "/account/usage");
+  }
+
+  getShare() {
+    return this.transport.requestJson("GET", "/account/share");
+  }
+
+  getSendToSettings() {
+    return this.transport.requestJson("GET", "/account/send-to-settings");
+  }
+
+  updateSendToSettings(data) {
+    return this.transport.requestJson("PATCH", "/account/send-to-settings", { jsonBody: data });
+  }
+
+  regenerateSendToAddress() {
+    return this.transport.requestJson("POST", "/account/send-to-settings/regenerate");
+  }
+
   getSettings() {
     return this.transport.requestJson("GET", "/account/settings");
   }
@@ -80,6 +100,12 @@ export class AccountResource {
     });
   }
 
+  previewPageDesign(page, data) {
+    return this.transport.requestJson("POST", `/account/${pageSlug(page)}-page/preview`, {
+      jsonBody: data,
+    });
+  }
+
   uploadPageBackgroundImage(page, filePath) {
     return this.transport.requestNone("PUT", `/account/${pageSlug(page)}-page/background-image`, {
       fileUpload: { filePath },
@@ -99,6 +125,12 @@ export class AccountResource {
 
   updateConfirmationEmail(data) {
     return this.transport.requestJson("PATCH", "/account/confirmation-email", {
+      jsonBody: data,
+    });
+  }
+
+  previewConfirmationEmail(data) {
+    return this.transport.requestJson("POST", "/account/confirmation-email/preview", {
       jsonBody: data,
     });
   }

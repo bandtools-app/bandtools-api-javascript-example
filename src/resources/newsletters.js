@@ -6,9 +6,28 @@ export class NewslettersResource {
     this.transport = transport;
   }
 
-  list({ page, perPage, status } = {}) {
+  list({ page, perPage, status, sort, archived, openReview } = {}) {
     return this.transport.requestJson("GET", "/newsletters", {
-      query: { page, per_page: perPage, status },
+      query: {
+        page,
+        per_page: perPage,
+        status,
+        sort,
+        archived: archived ? "true" : undefined,
+        open_review: openReview ? "true" : undefined,
+      },
+    });
+  }
+
+  deleteAllDrafts() {
+    return this.transport.requestJson("DELETE", "/newsletters", {
+      query: { status: "draft", confirm: "true" },
+    });
+  }
+
+  renderPreview(data) {
+    return this.transport.requestJson("POST", "/newsletters/rendered-preview", {
+      jsonBody: data,
     });
   }
 
@@ -67,6 +86,20 @@ export class NewslettersResource {
     return this.transport.requestJson("DELETE", `/newsletters/${newsletterId}/schedule`);
   }
 
+  appeal(newsletterId) {
+    return this.transport.requestJson("POST", `/newsletters/${newsletterId}/appeal`);
+  }
+
+  withdraw(newsletterId) {
+    return this.transport.requestJson("POST", `/newsletters/${newsletterId}/withdraw`);
+  }
+
+  listDeliveries(newsletterId, { page, perPage, filter, q } = {}) {
+    return this.transport.requestJson("GET", `/newsletters/${newsletterId}/deliveries`, {
+      query: { page, per_page: perPage, filter, q },
+    });
+  }
+
   pin(newsletterId) {
     return this.transport.requestJson("POST", `/newsletters/${newsletterId}/pin`);
   }
@@ -83,6 +116,13 @@ export class NewslettersResource {
     return this.transport.requestJson("POST", `/newsletters/${newsletterId}/collaborators`, {
       jsonBody: { email_address: emailAddress },
     });
+  }
+
+  resendCollaboratorInvitation(newsletterId, collaboratorId) {
+    return this.transport.requestJson(
+      "POST",
+      `/newsletters/${newsletterId}/collaborators/${collaboratorId}/resend`,
+    );
   }
 
   revokeCollaborator(newsletterId, collaboratorId) {

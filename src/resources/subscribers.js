@@ -6,10 +6,26 @@ export class SubscribersResource {
     this.transport = transport;
   }
 
-  list({ page, perPage, sort, filter } = {}) {
+  list({ page, perPage, sort, filter, q } = {}) {
     return this.transport.requestJson("GET", "/subscribers", {
-      query: { page, per_page: perPage, sort, filter },
+      query: { page, per_page: perPage, sort, filter, q },
     });
+  }
+
+  listActivity({ page, perPage, action } = {}) {
+    return this.transport.requestJson("GET", "/subscribers/activity", {
+      query: { page, per_page: perPage, action },
+    });
+  }
+
+  /**
+   * Download confirmed subscribers. Returns an array for JSON or a string for CSV.
+   */
+  async export({ format = "json" } = {}) {
+    const text = await this.transport.requestText("GET", "/subscribers/export", {
+      query: { format },
+    });
+    return format === "csv" ? text : JSON.parse(text);
   }
 
   add(emailAddress) {
@@ -30,6 +46,12 @@ export class SubscribersResource {
 
   delete(subscriberId) {
     return this.transport.requestNone("DELETE", `/subscribers/${subscriberId}`);
+  }
+
+  listDeliveries(subscriberId, { page, perPage, sort } = {}) {
+    return this.transport.requestJson("GET", `/subscribers/${subscriberId}/deliveries`, {
+      query: { page, per_page: perPage, sort },
+    });
   }
 
   importEmails(emailAddresses) {
