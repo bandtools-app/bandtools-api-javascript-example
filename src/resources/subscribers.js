@@ -40,6 +40,15 @@ export class SubscribersResource {
     });
   }
 
+  /**
+   * Remove up to 500 subscribers by ID. IDs not on the list are returned in `not_found`.
+   */
+  bulkDelete(subscriberIds) {
+    return this.transport.requestJson("POST", "/subscribers/bulk-delete", {
+      jsonBody: { ids: [...subscriberIds] },
+    });
+  }
+
   get(subscriberId) {
     return this.transport.requestJson("GET", `/subscribers/${subscriberId}`);
   }

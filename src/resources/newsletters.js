@@ -25,6 +25,16 @@ export class NewslettersResource {
     });
   }
 
+  /**
+   * Delete up to 500 drafts by ID. Scheduled and sent newsletters are returned
+   * in `skipped`, and unknown IDs in `not_found`.
+   */
+  bulkDelete(newsletterIds) {
+    return this.transport.requestJson("POST", "/newsletters/bulk-delete", {
+      jsonBody: { ids: [...newsletterIds] },
+    });
+  }
+
   renderPreview(data) {
     return this.transport.requestJson("POST", "/newsletters/rendered-preview", {
       jsonBody: data,

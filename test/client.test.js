@@ -627,6 +627,38 @@ test("media thumbnails return bytes and previews return the storage URL", async 
   assert.equal(previewFetch.calls[0].init.redirect, "manual");
 });
 
+test("bulk deletion posts chosen subscriber and draft IDs", async () => {
+  const body = { data: { removed: 1, skipped: ["nws_sent"], not_found: ["nws_gone"] } };
+  const fetchImpl = createFetch(jsonResponse(body));
+  const { subscribers, newsletters } = new BandToolsClient("test-token", { fetchImpl });
+
+  await subscribers.bulkDelete(new Set(["hash_1", "hash_2"]));
+  assert.deepEqual(await newsletters.bulkDelete(["nws_1", "nws_sent", "nws_gone"]), body);
+
+  assert.deepEqual(callSummary(fetchImpl), [
+    ["POST", "/api/v1/subscribers/bulk-delete"],
+    ["POST", "/api/v1/newsletters/bulk-delete"],
+  ]);
+  assert.deepEqual(JSON.parse(fetchImpl.calls[0].init.body), { ids: ["hash_1", "hash_2"] });
+  assert.deepEqual(JSON.parse(fetchImpl.calls[1].init.body), {
+    ids: ["nws_1", "nws_sent", "nws_gone"],
+  });
+});
+
+test("bulk deletion validation errors raise BandToolsApiError", async () => {
+  const fetchImpl = createFetch(jsonResponse(
+    { error: { code: "validation_failed", message: "Provide between 1 and 500 ids" } },
+    { status: 422 },
+  ));
+  const { subscribers } = new BandToolsClient("test-token", { fetchImpl });
+
+  await assert.rejects(() => subscribers.bulkDelete([]), (error) => {
+    assert.equal(error.statusCode, 422);
+    assert.equal(error.apiMessage, "Provide between 1 and 500 ids");
+    return true;
+  });
+});
+
 test("API error responses raise BandToolsApiError", async () => {
   const fetchImpl = createFetch(
     jsonResponse(
