@@ -41,8 +41,17 @@ export class NewslettersResource {
     });
   }
 
-  create(data) {
-    return this.transport.requestJson("POST", "/newsletters", { jsonBody: data });
+  /**
+   * Create a draft newsletter. Pass the same `idempotencyKey` when retrying a
+   * create, so that BandTools returns the newsletter it already made instead of
+   * creating another. Keys use letters, digits, `_` and `-`, up to 255
+   * characters, and expire after 24 hours.
+   */
+  create(data, { idempotencyKey } = {}) {
+    return this.transport.requestJson("POST", "/newsletters", {
+      jsonBody: data,
+      headers: idempotencyKey === undefined ? undefined : { "Idempotency-Key": idempotencyKey },
+    });
   }
 
   get(newsletterId) {

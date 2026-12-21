@@ -85,10 +85,13 @@ export class Transport {
   }
 
   async #request(
-    method, path, { query, jsonBody, fileUpload, expectRedirect = false, upload = false } = {},
+    method,
+    path,
+    { query, jsonBody, fileUpload, headers: extraHeaders, expectRedirect = false, upload = false } = {},
   ) {
     const url = this.#url(path, query);
     const headers = {
+      ...extraHeaders,
       Accept: "application/json",
       Authorization: `Bearer ${this.apiToken}`,
       "User-Agent": USER_AGENT,

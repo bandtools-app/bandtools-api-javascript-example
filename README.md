@@ -219,6 +219,32 @@ const draft = await client.newsletters.create({
 await client.newsletters.sendPreview(draft.data.id);
 ```
 
+To retry a create safely after a timeout or connection failure, pass an
+`idempotencyKey` and reuse the same key and body on every attempt. BandTools
+returns the newsletter the first attempt made instead of creating another.
+Keys use letters, digits, `_` and `-` (up to 255 characters) and expire after
+24 hours. Reusing a key with a different body raises a `BandToolsApiError`
+with status 422 and a `key_reused` detail.
+
+```js
+import { randomUUID } from "node:crypto";
+import { BandToolsConnectionError } from "./src/index.js";
+
+const idempotencyKey = randomUUID();
+const newsletter = { subject: "Spring tour dates", message: "<p>Tickets are on sale now.</p>" };
+
+let created;
+for (let attempt = 1; !created; attempt += 1) {
+  try {
+    created = await client.newsletters.create(newsletter, { idempotencyKey });
+  } catch (error) {
+    if (!(error instanceof BandToolsConnectionError) || attempt === 3) {
+      throw error;
+    }
+  }
+}
+```
+
 List newsletters by `status` (`draft`, `sent`, `scheduled`, or `held`). Add
 `archived: true` for newsletters shown in the public archive, or
 `openReview: true` for held newsletters whose review is still open. Sort drafts

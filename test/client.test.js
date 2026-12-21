@@ -699,3 +699,58 @@ function restoreEnv(name, value) {
     process.env[name] = value;
   }
 }
+
+test("newsletter create sends an Idempotency-Key header only when given", async () => {
+  const body = { data: { id: "nws_1", subject: "Spring tour dates" } };
+  const fetchImpl = createFetch(jsonResponse(body, { status: 201 }));
+  const { newsletters } = new BandToolsClient("test-token", { fetchImpl });
+
+  await newsletters.create({ subject: "Spring tour dates" });
+  assert.deepEqual(
+    await newsletters.create({ subject: "Spring tour dates" }, { idempotencyKey: "tour-2027-spring" }),
+    body,
+  );
+
+  assert.deepEqual(callSummary(fetchImpl), [
+    ["POST", "/api/v1/newsletters"],
+    ["POST", "/api/v1/newsletters"],
+  ]);
+  assert.equal("Idempotency-Key" in fetchImpl.calls[0].init.headers, false);
+  assert.equal(fetchImpl.calls[1].init.headers["Idempotency-Key"], "tour-2027-spring");
+  assert.equal(fetchImpl.calls[1].init.headers.Authorization, "Bearer test-token");
+  assert.deepEqual(JSON.parse(fetchImpl.calls[1].init.body), { subject: "Spring tour dates" });
+});
+
+test("a replayed newsletter create returns the existing newsletter", async () => {
+  const body = { data: { id: "nws_1", subject: "Spring tour dates" } };
+  const fetchImpl = createFetch(jsonResponse(body, { headers: { "Idempotent-Replayed": "true" } }));
+  const { newsletters } = new BandToolsClient("test-token", { fetchImpl });
+
+  assert.deepEqual(
+    await newsletters.create({ subject: "Spring tour dates" }, { idempotencyKey: "tour-2027-spring" }),
+    body,
+  );
+});
+
+test("reusing an idempotency key with a different body raises BandToolsApiError", async () => {
+  const errorBody = {
+    error: {
+      code: "validation_failed",
+      message: "Idempotency-Key was already used with a different request",
+      details: [{ field: "Idempotency-Key", code: "key_reused" }],
+    },
+  };
+  const fetchImpl = createFetch(jsonResponse(errorBody, { status: 422 }));
+  const { newsletters } = new BandToolsClient("test-token", { fetchImpl });
+
+  await assert.rejects(
+    () => newsletters.create({ subject: "Different" }, { idempotencyKey: "tour-2027-spring" }),
+    (error) => {
+      assert.equal(error instanceof BandToolsApiError, true);
+      assert.equal(error.statusCode, 422);
+      assert.equal(error.code, "validation_failed");
+      assert.equal(error.response.error.details[0].code, "key_reused");
+      return true;
+    },
+  );
+});
