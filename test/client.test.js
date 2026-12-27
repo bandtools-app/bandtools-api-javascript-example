@@ -645,6 +645,46 @@ test("bulk deletion posts chosen subscriber and draft IDs", async () => {
   });
 });
 
+test("draft deletion returns the drafts someone else is editing", async () => {
+  const locked = [{ id: "nws_locked", subject: "Tour diary" }];
+  const allBody = { data: { removed: 2, locked } };
+  const chosenBody = { data: { removed: 1, skipped: ["nws_locked"], locked, not_found: [] } };
+
+  const all = new BandToolsClient("test-token", { fetchImpl: createFetch(jsonResponse(allBody)) });
+  assert.deepEqual(await all.newsletters.deleteAllDrafts(), allBody);
+
+  const chosen = new BandToolsClient("test-token", {
+    fetchImpl: createFetch(jsonResponse(chosenBody)),
+  });
+  assert.deepEqual(await chosen.newsletters.bulkDelete(["nws_1", "nws_locked"]), chosenBody);
+});
+
+test("deleting a draft someone else is editing raises BandToolsApiError", async () => {
+  const fetchImpl = createFetch(jsonResponse(
+    { error: { code: "locked", message: "Someone else is editing this draft. It has been kept." } },
+    { status: 409 },
+  ));
+  const { newsletters } = new BandToolsClient("test-token", { fetchImpl });
+
+  await assert.rejects(() => newsletters.delete("nws_locked"), (error) => {
+    assert.equal(error instanceof BandToolsApiError, true);
+    assert.equal(error.statusCode, 409);
+    assert.equal(error.code, "locked");
+    return true;
+  });
+  assert.deepEqual(callSummary(fetchImpl), [["DELETE", "/api/v1/newsletters/nws_locked"]]);
+});
+
+test("completed imports report rows left out at the subscriber limit", async () => {
+  const body = {
+    data: { id: "imp_1", status: "completed", skipped_count: 1, left_out_rows_count: 12 },
+  };
+  const fetchImpl = createFetch(jsonResponse(body));
+  const { subscribers } = new BandToolsClient("test-token", { fetchImpl });
+
+  assert.deepEqual(await subscribers.getImport("imp_1"), body);
+});
+
 test("bulk deletion validation errors raise BandToolsApiError", async () => {
   const fetchImpl = createFetch(jsonResponse(
     { error: { code: "validation_failed", message: "Provide between 1 and 500 ids" } },

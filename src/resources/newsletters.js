@@ -19,6 +19,10 @@ export class NewslettersResource {
     });
   }
 
+  /**
+   * Delete every unscheduled draft except those someone else is editing, which
+   * are returned in `locked`.
+   */
   deleteAllDrafts() {
     return this.transport.requestJson("DELETE", "/newsletters", {
       query: { status: "draft", confirm: "true" },
@@ -26,8 +30,9 @@ export class NewslettersResource {
   }
 
   /**
-   * Delete up to 500 drafts by ID. Scheduled and sent newsletters are returned
-   * in `skipped`, and unknown IDs in `not_found`.
+   * Delete up to 500 drafts by ID. Scheduled and sent newsletters and drafts
+   * someone else is editing are returned in `skipped`, and unknown IDs in
+   * `not_found`. Drafts someone else is editing are also returned in `locked`.
    */
   bulkDelete(newsletterIds) {
     return this.transport.requestJson("POST", "/newsletters/bulk-delete", {
@@ -64,6 +69,10 @@ export class NewslettersResource {
     });
   }
 
+  /**
+   * Delete a draft. Throws a 409 `BandToolsApiError` with the code `locked` if
+   * someone else is editing it, or `conflict` if it has been sent.
+   */
   delete(newsletterId) {
     return this.transport.requestNone("DELETE", `/newsletters/${newsletterId}`);
   }
