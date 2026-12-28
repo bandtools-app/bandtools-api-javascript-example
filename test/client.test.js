@@ -508,6 +508,29 @@ test("subscriber export rate limits raise BandToolsApiError with Retry-After", a
   });
 });
 
+test("adding a subscriber at the confirmation limit raises BandToolsApiError with Retry-After", async () => {
+  const fetchImpl = createFetch(jsonResponse(
+    {
+      error: {
+        code: "confirmation_limit_reached",
+        message: "Confirmation email limit reached for this address.",
+        details: [],
+      },
+    },
+    { status: 429, headers: { "retry-after": "3600" } },
+  ));
+  const { subscribers } = new BandToolsClient("test-token", { fetchImpl });
+
+  await assert.rejects(() => subscribers.add("fan@example.com"), (error) => {
+    assert.equal(error instanceof BandToolsApiError, true);
+    assert.equal(error.statusCode, 429);
+    assert.equal(error.code, "confirmation_limit_reached");
+    assert.equal(error.retryAfter, "3600");
+    return true;
+  });
+  assert.deepEqual(callSummary(fetchImpl), [["POST", "/api/v1/subscribers"]]);
+});
+
 test("account usage, sharing, SendTo, and previews use documented routes and bodies", async () => {
   const fetchImpl = createFetch(jsonResponse({ data: { html: "<p>Preview</p>" } }));
   const { account } = new BandToolsClient("test-token", { fetchImpl });
