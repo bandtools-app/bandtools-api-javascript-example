@@ -817,3 +817,24 @@ test("reusing an idempotency key with a different body raises BandToolsApiError"
     },
   );
 });
+
+test("permanent newsletter IDs are sent exactly as the API returned them", async () => {
+  const id = "NL_7f476d6ca03e42afb91b7e6cca82a04a";
+  const fetchImpl = createFetch(jsonResponse({ data: { id, subject: "Renamed", lock: null } }));
+  const { newsletters } = new BandToolsClient("test-token", { fetchImpl });
+
+  const renamed = await newsletters.update(id, { subject: "Renamed" });
+  await newsletters.get(renamed.data.id);
+  await newsletters.listCollaborators(id);
+  await newsletters.refreshLock(id);
+  await newsletters.bulkDelete([id]);
+
+  assert.deepEqual(callSummary(fetchImpl), [
+    ["PATCH", `/api/v1/newsletters/${id}`],
+    ["GET", `/api/v1/newsletters/${id}`],
+    ["GET", `/api/v1/newsletters/${id}/collaborators`],
+    ["PATCH", `/api/v1/newsletters/${id}/lock/heartbeat`],
+    ["POST", "/api/v1/newsletters/bulk-delete"],
+  ]);
+  assert.deepEqual(JSON.parse(fetchImpl.calls[4].init.body), { ids: [id] });
+});

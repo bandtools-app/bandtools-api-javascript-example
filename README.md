@@ -231,6 +231,12 @@ const draft = await client.newsletters.create({
 await client.newsletters.sendPreview(draft.data.id);
 ```
 
+Each newsletter has a permanent ID, such as
+`NL_7f476d6ca03e42afb91b7e6cca82a04a`. Store the exact `data.id` value the API
+returns, including its upper and lower case letters, and don't rely on its
+format. It stays the same when the subject changes. Duplicating a newsletter
+creates a new ID.
+
 To retry a create safely after a timeout or connection failure, pass an
 `idempotencyKey` and reuse the same key and body on every attempt. BandTools
 returns the newsletter the first attempt made instead of creating another.
@@ -385,6 +391,12 @@ joined after the original send.
 const result = await client.newsletters.sendToNewSubscribers(newsletterId);
 console.log(result.data.new_subscribers_count);
 ```
+
+Each newsletter in `newsletters.list` and `sharedNewsletters.list` includes a
+`lock` with the current editor and when their lock expires, or null if nobody is
+editing. Taking or releasing a lock does not change `lock_version`, so list the
+newsletters again to see the latest locks. Lists leave out `message` and `html`;
+get a single newsletter to read them.
 
 Collaborator and lock helpers are available for shared editing workflows.
 Invitations can return `sending_paused` (422) during a pause or suspension.
