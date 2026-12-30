@@ -238,6 +238,18 @@ test("account responses include social profile links", async () => {
   assert.equal(result.data.social_links.x, "https://x.com/testuser");
 });
 
+test("the permanent account ID is returned separately from the username", async () => {
+  const fetchImpl = createFetch(jsonResponse({
+    data: { id: "newname", account_id: "acct_3f9c1b7e2a5d4c8096e1f0a7b2d43c58", username: "newname" },
+  }));
+  const client = new BandToolsClient("test-token", { fetchImpl });
+
+  const { data } = await client.account.get();
+
+  assert.equal(data.account_id, "acct_3f9c1b7e2a5d4c8096e1f0a7b2d43c58");
+  assert.equal(data.id, data.username);
+});
+
 test("account updates can set and clear social profile links", async () => {
   const fetchImpl = createFetch(jsonResponse({ data: { id: "acct_123" } }));
   const client = new BandToolsClient("test-token", {
